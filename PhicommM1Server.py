@@ -77,6 +77,7 @@ def init_db():
         'brightness': '50',
         'brightness_auto': '0',
         'retention_days': str(DEFAULT_RETENTION_DAYS),
+        'device_location': '客厅',
     }
     for key, value in defaults.items():
         cursor.execute('SELECT COUNT(*) FROM config WHERE key = ?', (key,))

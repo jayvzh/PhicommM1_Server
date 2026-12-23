@@ -1,14 +1,21 @@
+import csv
 import datetime
+import io
 import logging
+import math
 import pytz
 import sqlite3
 import os
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, jsonify, render_template, request, Response
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, 'data')
 os.makedirs(DATA_DIR, exist_ok=True)
 DB_PATH = os.path.join(DATA_DIR, 'data.db')
+MAX_IMPORT_SIZE = 10 * 1024 * 1024
+LOCAL_ZONE = pytz.timezone('Asia/Shanghai')
+DEFAULT_DEVICE_LOCATION = '客厅'
+MAX_DEVICE_LOCATION_LENGTH = 20
 
 app = Flask(__name__)
 
@@ -79,9 +86,30 @@ def get_retention_days():
     return int(row['value']) if row else 7
 
 
+def get_device_location():
+    """获取设备位置名称"""
+    value = get_config_value('device_location', DEFAULT_DEVICE_LOCATION)
+    value = (value or '').strip()
+    return value or DEFAULT_DEVICE_LOCATION
+
+
+def file_size(path):
+    """返回文件大小，文件不存在时返回 0"""
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
+
+
+@app.route('/settings')
+def settings():
+    return render_template('settings.html')
+
+
 @app.route('/')
 def index():
     row = get_latest_reading()
+    location = get_device_location()
     if row is None:
         return render_template('index.html',
             info_time='--',
@@ -90,7 +118,8 @@ def index():
             info_pm25='--',
             info_hcho='--',
             info_brightness=50,
-            info_brightness_auto=False)
+            info_brightness_auto=False,
+            info_location=location)
 
     return render_template('index.html',
         info_time=timestamp2string(row['time']),
@@ -99,7 +128,8 @@ def index():
         info_pm25=row['pm25'],
         info_hcho=row['hcho'],
         info_brightness=get_current_brightness(),
-        info_brightness_auto=is_brightness_auto())
+        info_brightness_auto=is_brightness_auto(),
+        info_location=location)
 
 
 @app.route('/getdata')
@@ -221,13 +251,18 @@ def api_config_get():
     """获取系统配置"""
     brightness = get_current_brightness()
     retention_days = get_retention_days()
-    return jsonify(success=True, brightness=brightness, retention_days=retention_days)
+    return jsonify(
+        success=True,
+        brightness=brightness,
+        retention_days=retention_days,
+        device_location=get_device_location(),
+    )
 
 
 @app.route('/api/config', methods=['POST'])
 def api_config_post():
     """更新系统配置
-    请求体: {"retention_days": 7}
+    请求体: {"retention_days": 7, "device_location": "客厅"}
     """
     data = request.get_json(force=True)
     updates = []
@@ -243,6 +278,18 @@ def api_config_post():
         if value not in (0, 25, 50):
             return jsonify(success=False, error='brightness must be 0, 25, or 50.'), 400
         updates.append(('brightness', str(value)))
+
+    if 'device_location' in data:
+        location = data['device_location']
+        if not isinstance(location, str):
+            return jsonify(success=False, error='device_location must be a string.'), 400
+        location = location.strip()
+        if not location or len(location) > MAX_DEVICE_LOCATION_LENGTH:
+            return jsonify(
+                success=False,
+                error=f'device_location must be 1-{MAX_DEVICE_LOCATION_LENGTH} characters.'
+            ), 400
+        updates.append(('device_location', location))
 
     if not updates:
         return jsonify(success=False, error='No valid config keys provided.'), 400
@@ -272,9 +319,234 @@ def api_health():
         return jsonify(status='unhealthy', error=str(e)), 500
 
 
+@app.route('/api/database/info')
+def api_database_info():
+    """获取数据库信息"""
+    try:
+        conn = get_db()
+        try:
+            cursor = conn.cursor()
+            record_count = cursor.execute('SELECT COUNT(*) FROM m1').fetchone()[0]
+            config_count = cursor.execute('SELECT COUNT(*) FROM config').fetchone()[0]
+            time_range = cursor.execute(
+                'SELECT MIN(time) AS earliest, MAX(time) AS latest FROM m1'
+            ).fetchone()
+            retention_row = cursor.execute(
+                "SELECT value FROM config WHERE key = 'retention_days'"
+            ).fetchone()
+        finally:
+            conn.close()
+    except Exception as e:
+        return jsonify(success=False, error=str(e)), 500
+
+    earliest = time_range['earliest'] if time_range else None
+    latest = time_range['latest'] if time_range else None
+    retention_days = int(retention_row['value']) if retention_row else 7
+    db_size = file_size(DB_PATH)
+    wal_size = file_size(DB_PATH + '-wal')
+
+    return jsonify(
+        success=True,
+        db_path=DB_PATH,
+        db_size=db_size,
+        wal_size=wal_size,
+        total_size=db_size + wal_size,
+        record_count=record_count,
+        config_count=config_count,
+        earliest_time=earliest,
+        earliest_time_str=timestamp2string(earliest) if earliest is not None else None,
+        latest_time=latest,
+        latest_time_str=timestamp2string(latest) if latest is not None else None,
+        retention_days=retention_days,
+    )
+
+
+@app.route('/api/database/clear', methods=['POST'])
+def api_database_clear():
+    """清空 m1 历史数据并回收磁盘空间，保留 config 表配置"""
+    try:
+        conn = get_db()
+        try:
+            cursor = conn.cursor()
+            cursor.execute('DELETE FROM m1')
+            deleted = cursor.rowcount
+            conn.commit()
+            conn.execute('VACUUM')
+        finally:
+            conn.close()
+    except Exception as e:
+        return jsonify(success=False, error=str(e)), 500
+    return jsonify(success=True, deleted=deleted)
+
+
+@app.route('/api/database/export')
+def api_database_export():
+    """导出 m1 历史数据为 CSV 备份"""
+    try:
+        conn = get_db()
+        try:
+            rows = conn.execute(
+                'SELECT time, humidity, temperature, pm25, hcho FROM m1 ORDER BY time ASC, id ASC'
+            ).fetchall()
+        finally:
+            conn.close()
+
+        output = io.StringIO()
+        writer = csv.writer(output)
+        writer.writerow(['time', 'datetime', 'humidity', 'temperature', 'pm25', 'hcho'])
+        for row in rows:
+            timestamp = row['time']
+            writer.writerow([
+                timestamp,
+                timestamp2string(timestamp) if timestamp is not None else '',
+                row['humidity'],
+                row['temperature'],
+                row['pm25'],
+                row['hcho'],
+            ])
+
+        filename = datetime.datetime.now(LOCAL_ZONE).strftime('m1_backup_%Y%m%d_%H%M%S.csv')
+        response = Response('\ufeff' + output.getvalue(), content_type='text/csv; charset=utf-8')
+        response.headers['Content-Disposition'] = f'attachment; filename={filename}'
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+    except Exception as e:
+        return jsonify(success=False, error=str(e)), 500
+
+
+def parse_import_row(row):
+    """解析并校验单行导入数据，返回 (time, humidity, temperature, pm25, hcho)"""
+    def parse_measurement(name):
+        value = row.get(name, '')
+        if value == '':
+            raise ValueError(f'{name} 为空')
+        try:
+            number = float(value)
+        except ValueError:
+            raise ValueError(f'{name} 不是有效数字')
+        if not math.isfinite(number):
+            raise ValueError(f'{name} 不是有限数值')
+        return number
+
+    time_value = row.get('time', '')
+    if time_value:
+        try:
+            time_float = float(time_value)
+        except ValueError:
+            raise ValueError('time 不是有效时间戳')
+        if not math.isfinite(time_float) or time_float <= 0:
+            raise ValueError('time 必须为正数时间戳')
+        timestamp = int(time_float)
+    else:
+        datetime_value = row.get('datetime', '')
+        if not datetime_value:
+            raise ValueError('缺少 time 或 datetime')
+        try:
+            dt = datetime.datetime.strptime(datetime_value, '%Y-%m-%d %H:%M:%S')
+        except ValueError:
+            raise ValueError('datetime 格式应为 YYYY-MM-DD HH:MM:SS')
+        timestamp = int(LOCAL_ZONE.localize(dt).timestamp())
+
+    return (
+        timestamp,
+        parse_measurement('humidity'),
+        parse_measurement('temperature'),
+        parse_measurement('pm25'),
+        parse_measurement('hcho'),
+    )
+
+
+@app.route('/api/database/import', methods=['POST'])
+def api_database_import():
+    """导入 CSV 备份：整批校验，按时间戳去重后增量写入"""
+    uploaded = request.files.get('file')
+    if uploaded is None:
+        return jsonify(success=False, error='请选择要导入的 CSV 文件。'), 400
+
+    raw = uploaded.read(MAX_IMPORT_SIZE + 1)
+    if len(raw) > MAX_IMPORT_SIZE:
+        return jsonify(success=False, error='CSV 文件不能超过 10 MB。'), 400
+    try:
+        text = raw.decode('utf-8-sig')
+    except UnicodeDecodeError:
+        return jsonify(success=False, error='请使用 UTF-8 编码的 CSV 文件。'), 400
+
+    reader = csv.DictReader(io.StringIO(text))
+    if not reader.fieldnames:
+        return jsonify(success=False, error='CSV 文件为空或缺少表头。'), 400
+
+    normalized_fields = {}
+    for field in reader.fieldnames:
+        if field is not None:
+            normalized_fields[field.strip().lower()] = field
+    missing = [
+        field for field in ('humidity', 'temperature', 'pm25', 'hcho')
+        if field not in normalized_fields
+    ]
+    if 'time' not in normalized_fields and 'datetime' not in normalized_fields:
+        missing.append('time 或 datetime')
+    if missing:
+        return jsonify(success=False, error='CSV 缺少必需列: ' + ', '.join(missing)), 400
+
+    records = []
+    errors = []
+    for line_no, raw_row in enumerate(reader, start=2):
+        row = {}
+        for field in reader.fieldnames:
+            if field is None:
+                continue
+            key = field.strip().lower()
+            value = raw_row.get(field)
+            row[key] = value.strip() if isinstance(value, str) else ''
+        if not any(row.values()):
+            continue
+        try:
+            records.append(parse_import_row(row))
+        except (ValueError, OverflowError) as e:
+            if len(errors) < 5:
+                errors.append(f'第 {line_no} 行: {e}')
+
+    if errors:
+        message = 'CSV 数据校验失败: ' + '；'.join(errors)
+        if len(errors) == 5:
+            message += '（仅显示前 5 条错误）'
+        return jsonify(success=False, error=message), 400
+    if not records:
+        return jsonify(success=False, error='CSV 中没有可导入的数据。'), 400
+
+    try:
+        conn = get_db()
+        try:
+            cursor = conn.cursor()
+            existing = {r[0] for r in cursor.execute('SELECT time FROM m1').fetchall()}
+            new_rows = []
+            skipped = 0
+            for record in records:
+                timestamp = record[0]
+                if timestamp in existing:
+                    skipped += 1
+                    continue
+                existing.add(timestamp)
+                new_rows.append(record)
+            if new_rows:
+                cursor.executemany(
+                    'INSERT INTO m1(time, humidity, temperature, pm25, hcho) VALUES (?, ?, ?, ?, ?)',
+                    new_rows
+                )
+                conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+    except Exception as e:
+        return jsonify(success=False, error=f'导入失败: {e}'), 500
+
+    return jsonify(success=True, total=len(records), inserted=len(new_rows), skipped=skipped)
+
+
 def timestamp2string(timestamp):
-    _local_zone = pytz.timezone('Asia/Shanghai')
-    d = datetime.datetime.fromtimestamp(timestamp, _local_zone)
+    d = datetime.datetime.fromtimestamp(timestamp, LOCAL_ZONE)
     return d.strftime("%Y-%m-%d %H:%M:%S")
 
 

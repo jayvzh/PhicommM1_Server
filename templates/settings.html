@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <title>设置 - PhicommM1</title>
+    <link rel="icon" type="image/x-icon" href="{{ url_for('static', filename='favicon.ico') }}" />
+    <meta name="viewport"
+        content="width=device-width,initial-scale=1,minimum-scale=0.5,maximum-scale=5,user-scalable=yes" />
+    <link rel="stylesheet" type="text/css" href="{{ url_for('static',filename='css/style.css') }}" />
+    <script src="{{ url_for('static',filename='js/flexible.js') }}" type="text/javascript" charset="utf-8"></script>
+</head>
+<body>
+    <div id="app">
+        <div class="top-bg settings-top-bg"></div>
+        <div class="top-bar settings-top-bar">
+            <a href="/" class="back-link" title="返回首页" aria-label="返回首页">&larr;</a>
+            <span>设置</span>
+        </div>
+
+        <div class="settings-container">
+            <div class="settings-card">
+                <div class="card-title">设备设置</div>
+                <label class="settings-field-label" for="device_location">设备位置</label>
+                <div class="settings-input-group">
+                    <input id="device_location" class="settings-input" type="text" maxlength="20"
+                        placeholder="如：客厅" autocomplete="off">
+                    <button id="btn_save_location" class="settings-btn settings-btn-primary settings-btn-inline"
+                        type="button">保存</button>
+                </div>
+                <div class="settings-hint">显示在首页设备名称下方，例如客厅、主卧。</div>
+                <div id="location_status" class="settings-status" role="status" aria-live="polite"></div>
+            </div>
+
+            <div class="settings-card">
+                <div class="settings-card-header">
+                    <div class="card-title">数据库信息</div>
+                    <button id="btn_refresh" class="settings-link-btn" type="button">刷新</button>
+                </div>
+                <div id="db_info" class="settings-info">
+                    <div class="settings-loading">加载中...</div>
+                </div>
+            </div>
+
+            <div class="settings-card">
+                <div class="card-title">数据管理</div>
+                <div class="settings-actions">
+                    <button id="btn_export" class="settings-btn settings-btn-primary" type="button">导出 CSV 备份</button>
+                    <button id="btn_import" class="settings-btn settings-btn-outline" type="button">导入 CSV 备份</button>
+                    <button id="btn_clear" class="settings-btn settings-btn-danger" type="button">清理数据库</button>
+                </div>
+                <div class="settings-hint">
+                    导出会下载全部历史数据的 CSV 备份；导入为增量恢复，按时间戳跳过重复记录；清理只删除历史记录，保留亮度与数据保留天数等配置。
+                </div>
+                <input type="file" id="import_file" accept=".csv,text/csv" hidden>
+                <div id="status" class="settings-status" role="status" aria-live="polite"></div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        var dbInfo = null;
+        var busy = false;
+        var btnRefresh = document.getElementById('btn_refresh');
+        var btnExport = document.getElementById('btn_export');
+        var btnImport = document.getElementById('btn_import');
+        var btnClear = document.getElementById('btn_clear');
+        var fileInput = document.getElementById('import_file');
+        var statusEl = document.getElementById('status');
+        var infoEl = document.getElementById('db_info');
+        var locationInput = document.getElementById('device_location');
+        var btnSaveLocation = document.getElementById('btn_save_location');
+        var locationStatusEl = document.getElementById('location_status');
+        var actionButtons = [btnRefresh, btnExport, btnImport, btnClear, btnSaveLocation];
+
+        function setBusy(state) {
+            busy = state;
+            actionButtons.forEach(function (btn) {
+                btn.disabled = state;
+            });
+        }
+
+        function setStatus(message, type) {
+            statusEl.textContent = message;
+            statusEl.className = 'settings-status' + (type ? ' ' + type : '');
+        }
+
+        function setLocationStatus(message, type) {
+            locationStatusEl.textContent = message;
+            locationStatusEl.className = 'settings-status' + (type ? ' ' + type : '');
+        }
+
+        async function loadDeviceLocation() {
+            try {
+                var resp = await fetch('/api/config', { cache: 'no-store' });
+                var data = await parseJsonResponse(resp);
+                if (!resp.ok || !data.success) {
+                    throw new Error(data.error || '加载设备位置失败');
+                }
+                locationInput.value = data.device_location || '客厅';
+            } catch (err) {
+                locationInput.placeholder = '加载失败';
+                setLocationStatus('加载设备位置失败：' + (err.message || '未知错误'), 'error');
+            }
+        }
+
+        function formatBytes(bytes) {
+            if (bytes == null) return '--';
+            if (bytes < 1024) return bytes + ' B';
+            if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+            if (bytes < 1024 * 1024 * 1024) return (bytes / 1024 / 1024).toFixed(2) + ' MB';
+            return (bytes / 1024 / 1024 / 1024).toFixed(2) + ' GB';
+        }
+
+        async function parseJsonResponse(resp) {
+            var text = await resp.text();
+            try {
+                return JSON.parse(text);
+            } catch (e) {
+                return {
+                    success: false,
+                    error: resp.ok ? '服务器返回了无效响应' : '请求失败（HTTP ' + resp.status + '）'
+                };
+            }
+        }
+
+        function createInfoRow(label, value) {
+            var row = document.createElement('div');
+            row.className = 'settings-info-row';
+            var labelEl = document.createElement('span');
+            labelEl.className = 'info-label';
+            labelEl.textContent = label;
+            var valueEl = document.createElement('span');
+            valueEl.className = 'info-value';
+            valueEl.textContent = value;
+            row.appendChild(labelEl);
+            row.appendChild(valueEl);
+            return row;
+        }
+
+        function renderInfo(info) {
+            infoEl.innerHTML = '';
+            var sizeText = formatBytes(info.total_size)
+                + '（数据文件 ' + formatBytes(info.db_size) + '，WAL ' + formatBytes(info.wal_size) + '）';
+            var rows = [
+                ['数据库文件', info.db_path || '--'],
+                ['数据库大小', sizeText],
+                ['历史记录数', info.record_count + ' 条'],
+                ['配置项数量', info.config_count + ' 项'],
+                ['最早记录', info.earliest_time_str || '--'],
+                ['最新记录', info.latest_time_str || '--'],
+                ['数据保留天数', info.retention_days + ' 天']
+            ];
+            rows.forEach(function (item) {
+                infoEl.appendChild(createInfoRow(item[0], item[1]));
+            });
+        }
+
+        async function loadInfo(showLoading) {
+            if (showLoading) {
+                infoEl.innerHTML = '<div class="settings-loading">加载中...</div>';
+            }
+            try {
+                var resp = await fetch('/api/database/info', { cache: 'no-store' });
+                var data = await parseJsonResponse(resp);
+                if (!resp.ok || !data.success) {
+                    throw new Error(data.error || '加载数据库信息失败');
+                }
+                dbInfo = data;
+                renderInfo(data);
+            } catch (err) {
+                dbInfo = null;
+                infoEl.innerHTML = '';
+                var errorEl = document.createElement('div');
+                errorEl.className = 'settings-loading settings-error-text';
+                errorEl.textContent = err.message || '加载数据库信息失败';
+                infoEl.appendChild(errorEl);
+            }
+        }
+
+        btnRefresh.addEventListener('click', async function () {
+            if (busy) return;
+            setBusy(true);
+            try {
+                await loadInfo(true);
+            } finally {
+                setBusy(false);
+            }
+        });
+
+        btnExport.addEventListener('click', function () {
+            if (busy) return;
+            setStatus('正在导出备份...', '');
+            var link = document.createElement('a');
+            link.href = '/api/database/export';
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            setStatus('已开始下载 CSV 备份。', 'success');
+        });
+
+        btnImport.addEventListener('click', function () {
+            if (busy) return;
+            fileInput.value = '';
+            fileInput.click();
+        });
+
+        fileInput.addEventListener('change', async function () {
+            if (!fileInput.files || !fileInput.files.length) return;
+            var file = fileInput.files[0];
+            setBusy(true);
+            setStatus('正在导入 ' + file.name + '...', '');
+            try {
+                var formData = new FormData();
+                formData.append('file', file);
+                var resp = await fetch('/api/database/import', { method: 'POST', body: formData });
+                var data = await parseJsonResponse(resp);
+                if (!resp.ok || !data.success) {
+                    throw new Error(data.error || '导入失败');
+                }
+                setStatus('导入完成：新增 ' + data.inserted + ' 条，跳过重复 ' + data.skipped + ' 条。', 'success');
+                await loadInfo(false);
+            } catch (err) {
+                setStatus('导入失败：' + (err.message || '未知错误'), 'error');
+            } finally {
+                setBusy(false);
+                fileInput.value = '';
+            }
+        });
+
+        btnSaveLocation.addEventListener('click', async function () {
+            if (busy) return;
+            var location = locationInput.value.trim();
+            if (!location) {
+                setLocationStatus('请输入设备位置。', 'error');
+                return;
+            }
+            setBusy(true);
+            setLocationStatus('正在保存...', '');
+            try {
+                var resp = await fetch('/api/config', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ device_location: location })
+                });
+                var data = await parseJsonResponse(resp);
+                if (!resp.ok || !data.success) {
+                    throw new Error(data.error || '保存失败');
+                }
+                locationInput.value = location;
+                setLocationStatus('已保存，首页将显示为「' + location + '」。', 'success');
+            } catch (err) {
+                setLocationStatus('保存失败：' + (err.message || '未知错误'), 'error');
+            } finally {
+                setBusy(false);
+            }
+        });
+
+        locationInput.addEventListener('keydown', function (event) {
+            if (event.key === 'Enter') {
+                event.preventDefault();
+                btnSaveLocation.click();
+            }
+        });
+
+        btnClear.addEventListener('click', async function () {
+            if (busy) return;
+            var countText = dbInfo ? '（当前共 ' + dbInfo.record_count + ' 条历史记录）' : '';
+            var message = '确定要清理数据库吗？' + countText
+                + '\n将删除所有历史记录（保留亮度/保留天数等配置），操作不可撤销，建议先导出备份。';
+            if (!window.confirm(message)) return;
+
+            setBusy(true);
+            setStatus('正在清理数据库...', '');
+            try {
+                var resp = await fetch('/api/database/clear', { method: 'POST' });
+                var data = await parseJsonResponse(resp);
+                if (!resp.ok || !data.success) {
+                    throw new Error(data.error || '清理失败');
+                }
+                setStatus('清理完成：已删除 ' + data.deleted + ' 条历史记录。', 'success');
+                await loadInfo(false);
+            } catch (err) {
+                setStatus('清理失败：' + (err.message || '未知错误'), 'error');
+            } finally {
+                setBusy(false);
+            }
+        });
+
+        document.addEventListener('DOMContentLoaded', function () {
+            loadDeviceLocation();
+            loadInfo(true);
+        });
+    </script>
+</body>
+</html>
