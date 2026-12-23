@@ -1,0 +1,10 @@
+{
+    "docker-project": {
+        "projects": [
+            {
+                "name": "fn-phicomm-m1",
+                "path": "docker"
+            }
+        ]
+    }
+}

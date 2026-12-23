@@ -1,0 +1,30 @@
+#!/bin/bash
+# 安装完成：准备 SQLite 数据目录与日志目录，容器由应用中心启动。
+
+log() {
+    printf '[fn-phicomm-m1] %s\n' "$*"
+}
+
+fail() {
+    log "错误: $*"
+    if [ -n "${TRIM_TEMP_LOGFILE:-}" ]; then
+        printf '%s\n' "$*" >"${TRIM_TEMP_LOGFILE}"
+    fi
+    exit 1
+}
+
+[ -n "${TRIM_PKGVAR:-}" ] || fail "缺少 TRIM_PKGVAR 环境变量，无法创建应用数据目录。"
+
+DATA_DIR="${TRIM_PKGVAR}/data"
+LOG_DIR="${TRIM_PKGVAR}/logs"
+mkdir -p "${DATA_DIR}" "${LOG_DIR}" || fail "无法创建应用数据目录。"
+
+# 容器内进程以 root 写入挂载目录；通过 ACL 保留包用户读写权限，
+# 确保应用中心脚本、备份恢复和卸载清理都能访问数据目录。
+if command -v setfacl >/dev/null 2>&1; then
+    APP_USER="${TRIM_USERNAME:-docker-fn-phicomm-m1}"
+    setfacl -m "u:${APP_USER}:rwx" -d -m "u:${APP_USER}:rwx" "${DATA_DIR}" "${LOG_DIR}" 2>/dev/null || true
+fi
+
+log "应用数据目录已就绪：${DATA_DIR}"
+exit 0

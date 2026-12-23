@@ -1,0 +1,45 @@
+[
+    {
+        "stepTitle": "悟空M1 - 基础配置",
+        "items": [
+            {
+                "type": "text",
+                "field": "wizard_app_port",
+                "label": "Web 访问端口",
+                "initValue": "5000",
+                "helpText": "悟空M1 Web 管理页面的访问端口（宿主机端口，映射到容器内 5000）。如 5000 已被占用可改为其他端口；M1 设备通信固定使用 TCP 9000，不受此项影响，且不能填 9000。",
+                "rules": [
+                    {
+                        "required": true,
+                        "message": "请输入 Web 访问端口"
+                    },
+                    {
+                        "pattern": "^[0-9]+$",
+                        "message": "端口号必须是数字"
+                    }
+                ]
+            },
+            {
+                "type": "text",
+                "field": "wizard_app_tz",
+                "label": "时区",
+                "initValue": "Asia/Shanghai",
+                "helpText": "容器时区，用于日志时间与页面展示，例如 Asia/Shanghai 或 UTC。",
+                "rules": [
+                    {
+                        "required": true,
+                        "message": "请输入时区"
+                    },
+                    {
+                        "pattern": "^[A-Za-z0-9_+/-]+$",
+                        "message": "时区格式不正确，例如 Asia/Shanghai"
+                    }
+                ]
+            },
+            {
+                "type": "tips",
+                "helpText": "<strong>部署前必读：</strong><br>1. M1 设备固定通过 <strong>TCP 9000</strong> 端口连接服务器，请确保本机 9000 端口未被占用，并在飞牛防火墙或路由器中放行该端口。<br>2. 请在路由器自定义 Hosts/DNS 中把 <strong>aircat.phicomm.com</strong> 指向本 NAS 的局域网 IP，否则 M1 设备无法连接到本服务。<br>3. 首次使用需先让 M1 设备通过 EasyLink 连接 WiFi。<br>4. 历史数据库与日志保存在应用数据目录，卸载时可选择保留或删除。"
+            }
+        ]
+    }
+]

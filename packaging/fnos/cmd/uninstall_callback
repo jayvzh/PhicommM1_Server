@@ -1,0 +1,65 @@
+#!/bin/bash
+# 卸载完成：根据卸载向导中的用户选择保留或删除持久化数据。
+
+log() {
+    printf '[fn-phicomm-m1] %s\n' "$*"
+}
+
+fail() {
+    log "错误: $*"
+    if [ -n "${TRIM_TEMP_LOGFILE:-}" ]; then
+        printf '%s\n' "$*" >"${TRIM_TEMP_LOGFILE}"
+    fi
+}
+
+remove_contents() {
+    local dir="$1"
+    [ -d "${dir}" ] || return 0
+    rm -rf -- "${dir}"/* "${dir}"/.[!.]* "${dir}"/..?* 2>/dev/null || true
+    [ -z "$(ls -A "${dir}" 2>/dev/null)" ]
+}
+
+remove_data_dir() {
+    local dir="$1"
+    [ -n "${dir}" ] || return 0
+    [ -d "${dir}" ] || return 0
+
+    if remove_contents "${dir}"; then
+        return 0
+    fi
+
+    # 容器内进程以 root 写入了数据目录，必要时用同一镜像以 root 清理。
+    if [ "${dir}" = "${TRIM_PKGVAR:-}" ] &&
+        command -v docker >/dev/null 2>&1 &&
+        docker image inspect jayvzh/phicomm-m1:latest >/dev/null 2>&1; then
+        log "直接清理受限，改用容器清理应用数据..."
+        docker run --rm --network none \
+            -v "${dir}:/fn-phicomm-m1-var" \
+            --entrypoint /bin/sh jayvzh/phicomm-m1:latest \
+            -c 'rm -rf /fn-phicomm-m1-var/* /fn-phicomm-m1-var/.[!.]* /fn-phicomm-m1-var/..?* 2>/dev/null || true' >/dev/null 2>&1 || true
+        if [ -z "$(ls -A "${dir}" 2>/dev/null)" ]; then
+            return 0
+        fi
+    fi
+
+    fail "删除应用数据失败，请检查目录权限：${dir}"
+    return 1
+}
+
+if [ "${wizard_data_action:-keep}" = "delete" ]; then
+    log "正在删除悟空M1应用数据（历史数据库、亮度与保留设置、日志）..."
+    if [ -n "${TRIM_PKGVAR:-}" ]; then
+        remove_data_dir "${TRIM_PKGVAR}" || exit 1
+    fi
+    if [ -n "${TRIM_PKGHOME:-}" ] && [ -d "${TRIM_PKGHOME}" ]; then
+        if ! remove_contents "${TRIM_PKGHOME}"; then
+            fail "删除应用主目录失败，请检查目录权限。"
+            exit 1
+        fi
+    fi
+    log "应用数据已删除。"
+else
+    log "已保留应用数据（历史数据库、配置与日志），重新安装后可继续使用。"
+fi
+
+exit 0

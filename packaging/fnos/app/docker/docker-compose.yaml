@@ -1,0 +1,25 @@
+services:
+  phicomm-m1:
+    image: jayvzh/phicomm-m1:latest
+    container_name: fn-phicomm-m1
+    restart: unless-stopped
+    ports:
+      - "${wizard_app_port:-5000}:5000"
+      - "9000:9000"
+    volumes:
+      - ${TRIM_PKGVAR}/data:/app/data
+      - ${TRIM_PKGVAR}/logs:/app/logs
+    environment:
+      - TZ=${wizard_app_tz:-Asia/Shanghai}
+      - LOG_LEVEL=INFO
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:5000/api/health')"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

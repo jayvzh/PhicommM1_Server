@@ -1,0 +1,4 @@
+#!/bin/bash
+# 卸载前：不做数据清理，由 uninstall_callback 按用户选择处理。
+
+exit 0

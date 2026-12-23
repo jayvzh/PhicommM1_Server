@@ -1,0 +1,37 @@
+[
+    {
+        "stepTitle": "确认卸载",
+        "items": [
+            {
+                "type": "tips",
+                "helpText": "您即将卸载 悟空M1。请选择如何处理应用数据："
+            },
+            {
+                "type": "radio",
+                "field": "wizard_data_action",
+                "label": "数据保留选项",
+                "initValue": "keep",
+                "options": [
+                    {
+                        "label": "保留数据（推荐） - 将来重新安装时可恢复",
+                        "value": "keep"
+                    },
+                    {
+                        "label": "删除所有数据 - 此操作不可恢复！",
+                        "value": "delete"
+                    }
+                ],
+                "rules": [
+                    {
+                        "required": true,
+                        "message": "请选择数据保留选项"
+                    }
+                ]
+            },
+            {
+                "type": "tips",
+                "helpText": "<strong>警告：</strong> 选择删除数据后，所有历史环境数据（温度、湿度、PM2.5、甲醛）、亮度与保留天数设置、设备位置和日志将永久丢失，无法恢复。如仅需备份，请先在应用「设置」页导出 CSV，或先选择保留数据。"
+            }
+        ]
+    }
+]

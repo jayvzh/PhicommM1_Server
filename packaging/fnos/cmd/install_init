@@ -1,0 +1,63 @@
+#!/bin/bash
+# 安装前检查：确认 Docker 环境可用、端口与向导参数合法。
+# 持久化目录由应用中心在安装阶段创建，这里不提前 mkdir，避免首次安装时父目录尚不可写。
+
+WEB_PORT_DEFAULT="5000"
+TCP_PORT="9000"
+
+log() {
+    printf '[fn-phicomm-m1] %s\n' "$*"
+}
+
+fail() {
+    log "错误: $*"
+    if [ -n "${TRIM_TEMP_LOGFILE:-}" ]; then
+        printf '%s\n' "$*" >"${TRIM_TEMP_LOGFILE}"
+    fi
+    exit 1
+}
+
+port_listening() {
+    local port="$1"
+    if command -v ss >/dev/null 2>&1; then
+        ss -ltn 2>/dev/null | awk 'NR>1 {print $4}' | grep -Eq "[:.]${port}$"
+    elif command -v netstat >/dev/null 2>&1; then
+        netstat -ltn 2>/dev/null | awk '{print $4}' | grep -Eq "[:.]${port}$"
+    else
+        return 1
+    fi
+}
+
+[ -n "${TRIM_APPDEST:-}" ] || fail "缺少 TRIM_APPDEST 环境变量，请在飞牛应用中心重新安装。"
+[ -n "${TRIM_PKGVAR:-}" ] || fail "缺少 TRIM_PKGVAR 环境变量，请在飞牛应用中心重新安装。"
+
+command -v docker >/dev/null 2>&1 || fail "未找到 docker 命令，请先在飞牛中启用 Docker 服务。"
+docker compose version >/dev/null 2>&1 || fail "未找到 docker compose 插件，请更新飞牛系统后重试。"
+
+PORT="${wizard_app_port:-${WEB_PORT_DEFAULT}}"
+case "${PORT}" in
+'' | *[!0-9]*) fail "Web 访问端口必须是 1-65535 之间的数字。" ;;
+esac
+[ "${#PORT}" -le 5 ] || fail "Web 访问端口必须是 1-65535 之间的数字。"
+PORT_NUM=$((10#${PORT}))
+if [ "${PORT_NUM}" -lt 1 ] || [ "${PORT_NUM}" -gt 65535 ]; then
+    fail "Web 访问端口必须是 1-65535 之间的数字。"
+fi
+if [ "${PORT_NUM}" = "${TCP_PORT}" ]; then
+    fail "Web 访问端口不能使用 ${TCP_PORT}，该端口固定用于 M1 设备 TCP 通信。"
+fi
+
+TZ_VALUE="${wizard_app_tz:-Asia/Shanghai}"
+if ! printf '%s' "${TZ_VALUE}" | grep -Eq '^[A-Za-z0-9_+/-]+$'; then
+    fail "时区格式不正确，例如 Asia/Shanghai。"
+fi
+
+if port_listening "${TCP_PORT}"; then
+    fail "TCP ${TCP_PORT} 端口已被占用。M1 设备固定通过 9000 端口连接，请先停止占用该端口的程序（例如手动部署的 phicomm-m1 容器）后重试。"
+fi
+if port_listening "${PORT_NUM}"; then
+    fail "Web 访问端口 ${PORT_NUM} 已被占用，请在向导中改为其他端口，或先停止占用该端口的程序。"
+fi
+
+log "安装前检查通过：Web 端口=${PORT_NUM}，M1 设备 TCP 端口=${TCP_PORT}，时区=${TZ_VALUE}"
+exit 0

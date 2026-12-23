@@ -1,0 +1,147 @@
+#!/bin/bash
+# 悟空M1 生命周期入口：通过 docker compose 管理单个容器。
+
+COMPOSE_FILE="${TRIM_APPDEST:-}/docker/docker-compose.yaml"
+PROJECT_NAME="${TRIM_APPNAME:-fn-phicomm-m1}"
+SERVICE_NAME="phicomm-m1"
+TCP_PORT="9000"
+
+log() {
+    printf '[fn-phicomm-m1] %s\n' "$*"
+}
+
+fail() {
+    log "错误: $*"
+    if [ -n "${TRIM_TEMP_LOGFILE:-}" ]; then
+        printf '%s\n' "$*" >"${TRIM_TEMP_LOGFILE}"
+    fi
+    return 1
+}
+
+compose() {
+    docker compose -p "${PROJECT_NAME}" -f "${COMPOSE_FILE}" "$@"
+}
+
+port_listening() {
+    local port="$1"
+    if command -v ss >/dev/null 2>&1; then
+        ss -ltn 2>/dev/null | awk 'NR>1 {print $4}' | grep -Eq "[:.]${port}$"
+    elif command -v netstat >/dev/null 2>&1; then
+        netstat -ltn 2>/dev/null | awk '{print $4}' | grep -Eq "[:.]${port}$"
+    else
+        return 1
+    fi
+}
+
+require_runtime() {
+    [ -n "${TRIM_APPDEST:-}" ] || {
+        fail "缺少 TRIM_APPDEST 环境变量，请重新安装应用。"
+        return 1
+    }
+    [ -n "${TRIM_PKGVAR:-}" ] || {
+        fail "缺少 TRIM_PKGVAR 环境变量，请重新安装应用。"
+        return 1
+    }
+    [ -f "${COMPOSE_FILE}" ] || {
+        fail "未找到 compose 配置文件，请重新安装应用。"
+        return 1
+    }
+    command -v docker >/dev/null 2>&1 || {
+        fail "未找到 docker 命令，请确认飞牛 Docker 服务已启用。"
+        return 1
+    }
+    docker compose version >/dev/null 2>&1 || {
+        fail "未找到 docker compose 插件，请更新飞牛系统后重试。"
+        return 1
+    }
+    return 0
+}
+
+ensure_dirs() {
+    mkdir -p "${TRIM_PKGVAR}/data" "${TRIM_PKGVAR}/logs" || {
+        fail "无法创建应用数据目录。"
+        return 1
+    }
+    if command -v setfacl >/dev/null 2>&1; then
+        local app_user="${TRIM_USERNAME:-docker-fn-phicomm-m1}"
+        setfacl -m "u:${app_user}:rwx" -d -m "u:${app_user}:rwx" \
+            "${TRIM_PKGVAR}/data" "${TRIM_PKGVAR}/logs" 2>/dev/null || true
+    fi
+    return 0
+}
+
+container_id() {
+    compose ps -a -q "${SERVICE_NAME}" 2>/dev/null | head -n 1
+}
+
+is_running() {
+    local id running
+    id="$(container_id)"
+    [ -n "${id}" ] || return 1
+    running="$(docker inspect -f '{{.State.Running}}' "${id}" 2>/dev/null || echo false)"
+    [ "${running}" = "true" ]
+}
+
+start_app() {
+    require_runtime || return 1
+    ensure_dirs || return 1
+    if is_running; then
+        log "容器已在运行"
+        return 0
+    fi
+
+    local web_port="${wizard_app_port:-5000}"
+    if port_listening "${TCP_PORT}"; then
+        fail "TCP ${TCP_PORT} 端口已被占用。M1 设备固定通过 9000 端口连接，请先停止占用该端口的程序后重试。"
+        return 1
+    fi
+    if port_listening "${web_port}"; then
+        fail "Web 访问端口 ${web_port} 已被占用，请在应用设置中更换端口或停止占用程序后重试。"
+        return 1
+    fi
+
+    log "正在启动悟空M1（Web 端口 ${web_port}，M1 设备 TCP 端口 ${TCP_PORT}）..."
+    if ! compose up -d --remove-orphans; then
+        fail "启动失败：无法拉取镜像或创建容器，请检查网络、端口占用与 Docker 服务后重试。"
+        return 1
+    fi
+    log "启动完成：请在浏览器访问 http://<NAS_IP>:${web_port}，并确认路由器已将 aircat.phicomm.com 指向本 NAS。"
+    return 0
+}
+
+stop_app() {
+    require_runtime || return 1
+    if [ -z "$(container_id)" ]; then
+        log "容器尚未创建，无需停止"
+        return 0
+    fi
+    log "正在停止悟空M1..."
+    if ! compose stop -t 15; then
+        fail "停止失败：请检查 Docker 服务状态。"
+        return 1
+    fi
+    log "已停止"
+    return 0
+}
+
+case "${1:-}" in
+start)
+    start_app || exit 1
+    ;;
+stop)
+    stop_app || exit 1
+    ;;
+status)
+    require_runtime || exit 1
+    if is_running; then
+        log "正在运行"
+        exit 0
+    fi
+    log "未运行"
+    exit 3
+    ;;
+*)
+    log "未知操作: ${1:-}"
+    exit 1
+    ;;
+esac

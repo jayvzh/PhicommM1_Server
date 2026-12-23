@@ -1,0 +1,4 @@
+#!/bin/bash
+# 打开应用设置前：不修改现有配置，由 config_callback 在保存后校验并应用。
+
+exit 0
