@@ -27,6 +27,7 @@ Flask 前端 (端口5000) <------ app.py ----------+
 ```
 <服务器IP>    aircat.phicomm.com
 ```
+如部署有adguard home，在过滤器-DNS 重写中添加即可
 
 ### 2. 创建 docker-compose.yml
 
